@@ -75,6 +75,50 @@ static const char* PAGE_EXPECT[] = {
     "the Analysis page with the spectrum and network analyser controls",
 };
 
+// Issue #551's pictures (this branch only): what auto gain does when an
+// attenuation changes. The axis is the plot's default, -1 to 5 V.
+struct GainCase
+{
+    const char* id;
+    const char* caption;
+    const char* expect;
+    WaveSettings sg1, sg2;
+    float ch1_attenuation;
+    bool auto_gain;
+    double gain; // the gain the board should be at
+};
+static const GainCase GAIN_CASES[] = {
+    {"gui.auto_gain.1_both_1x", "auto gain, both attenuations 1",
+     "Two smooth sines, CH1 between 0.5 and 2.5 V and CH2 between 3 and 4.5 V. The status bar says Gain 4x (auto).",
+     {2.0f, 97.0f, 0.5f}, {1.5f, 67.0f, 3.0f}, 1.0f, true, 4},
+    {"gui.auto_gain.2_ch1_10x", "auto gain, CH1 attenuation 10, CH2 attenuation 1",
+     "CH1 is a small sine between 0.05 and 0.25 V. CH2 is the same 3 to 4.5 V sine as in the shot before, now in "
+     "steps of about 0.37 V. The status bar says Gain 0.5x (auto).",
+     {2.0f, 97.0f, 0.5f}, {1.5f, 67.0f, 3.0f}, 10.0f, true, 0.5},
+    {"gui.auto_gain.3_ch1_2x_held", "gain held at 4, CH1 attenuation 2, 0 to 9 V on CH1",
+     "CH1's sine rises from 0 V and is cut off flat at about 3.8 V. The status bar says Gain 4x.",
+     {9.0f, 97.0f, 0.0f}, {0.5f, 67.0f, 0.2f}, 2.0f, false, 4},
+    {"gui.auto_gain.4_ch1_2x_auto", "auto gain, CH1 attenuation 2, 0 to 9 V on CH1",
+     "CH1 is a whole sine between 0 and 4.5 V. The status bar says Gain 2x (auto).",
+     {9.0f, 97.0f, 0.0f}, {0.5f, 67.0f, 0.2f}, 2.0f, true, 2},
+};
+
+static void applyGainCase(InstrumentState& state, const GainCase& c)
+{
+    state.supply_v = 10.5f; // room for the 9 V sine
+    const WaveSettings* wave[2] = {&c.sg1, &c.sg2};
+    for (int i = 0; i < 2; i++)
+    {
+        state.gen[i].wave = waveformIndex(Waveform::Kind::Sine);
+        state.gen[i].current() = *wave[i];
+        state.gen[i].on = true;
+    }
+    state.ch[0].attenuation = c.ch1_attenuation;
+    state.auto_gain = c.auto_gain;
+    if (!c.auto_gain)
+        state.gain = c.gain;
+}
+
 struct Shot
 {
     App::LayoutMode layout;
@@ -86,9 +130,12 @@ struct Shot
     bool board;
     bool pinout = false; // Help > Pinout Diagram open over the layout
     bool network = false; // the network analyser on, over its whole range
+    const GainCase* gain_case = nullptr; // one of issue #551's pictures
 
     std::string id() const
     {
+        if (gain_case)
+            return gain_case->id;
         char text[160];
         const bool panel = layout == App::LayoutMode::Desktop || layout == App::LayoutMode::Tablet;
         std::string page_part = panel ? std::string(".") + PAGES[page] : std::string();
@@ -101,6 +148,8 @@ struct Shot
 
     std::string caption() const
     {
+        if (gain_case)
+            return gain_case->caption;
         char text[240];
         const bool panel = layout == App::LayoutMode::Desktop || layout == App::LayoutMode::Tablet;
         std::snprintf(text, sizeof text, "%s layout at %dx%d, %s theme%s%s%s%s, text size %g, %s", layout_name,
@@ -111,6 +160,8 @@ struct Shot
 
     std::string expect() const
     {
+        if (gain_case)
+            return gain_case->expect;
         if (pinout)
             return "The General help window in the middle of the app, with the pinout diagram unfolded in it: the "
                    "whole board as a faded photo on white, each square on its pin, all labels horizontal and "
@@ -184,6 +235,8 @@ static std::vector<Shot> shotMatrix()
     shots.push_back({L::Mobile, "mobile", 480, 720, 0, 0, 1.0f, true});
     // once more after the mobile layout, which is built differently from all the others
     shots.push_back({L::Compact, "compact", 800, 480, 1, 0, 1.0f, true});
+    for (const GainCase& c : GAIN_CASES)
+        shots.push_back({L::Desktop, "desktop", 1280, 720, 0, 0, 1.0f, true, false, false, &c});
     // and the same app with USB switched off
     shots.push_back({L::Desktop, "desktop", 1280, 720, 0, 0, 1.0f, false});
     shots.push_back({L::Desktop, "desktop", 1280, 720, 2, 1, 1.0f, false});
@@ -701,6 +754,8 @@ void AutoQa::shotFrame(App& app)
         app.showSidePanelPage(shot.page);
         app.showPinoutDiagram(shot.pinout);
         app.showNetworkAnalyser(shot.network);
+        if (shot.gain_case)
+            applyGainCase(app.state(), *shot.gain_case);
         m_step_frames++;
         int w, h;
         app.windowPixelSize(&w, &h);
@@ -1181,6 +1236,9 @@ void AutoQa::evaluateShot(App& app, TestContext& ctx, const Shot& shot, int w, i
     ctx.measureText("theme", fields.at("theme"), THEMES[shot.theme][0]);
     ctx.measure("text size", "", std::stod(fields.at("font_scale")), shot.font_scale, shot.font_scale - 0.005,
                 shot.font_scale + 0.005);
+    if (shot.gain_case)
+        ctx.measure("scope gain", "x", librador_get_oscilloscope_gain(), shot.gain_case->gain, shot.gain_case->gain,
+                    shot.gain_case->gain);
     const std::string board = fields.at("board");
     ctx.measureText("board", board, shot.board ? "streaming" : "usb-disabled");
     if (shot.board && board == "streaming")
